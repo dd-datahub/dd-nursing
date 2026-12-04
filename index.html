@@ -4117,8 +4117,8 @@ if ('serviceWorker' in navigator) {
       </div>
       <div class="form-row">
         <div class="form-group">
-          <label>ส่วนลด (บาท)</label>
-          <input type="number" id="rf-discount" min="0" placeholder="0" oninput="calcRefundAmount()">
+          <label>ส่วนลดรวม (บาท)</label>
+          <input type="number" id="rf-discount" placeholder="0" readonly style="background:var(--surface2)">
         </div>
         <div class="form-group">
           <label>ยอดคืนเงิน (บาท)</label>
@@ -4127,6 +4127,13 @@ if ('serviceWorker' in navigator) {
             <span style="font-size:11px;color:var(--text3)">(ชำระมา − จริง + ส่วนลด)</span>
           </div>
         </div>
+      </div>
+
+      <div class="form-section">ส่วนลด</div>
+      <div style="margin-bottom:12px">
+        <div id="rf-disc-rows"></div>
+        <button type="button" class="btn btn-sm" onclick="addRfDiscRow()">+ เพิ่มส่วนลด</button>
+        <span style="font-size:11px;color:var(--text3);margin-left:8px">ไม่ระบุว่าส่วนลดอะไร ใบเสร็จจะแสดงคำว่า "ส่วนลด"</span>
       </div>
 
       <div class="form-section">ค่าส่วนต่าง</div>
@@ -9168,6 +9175,7 @@ function openRefundModal(refundId, prefillCustId) {
   document.getElementById('rf-paid').value     = '';
   document.getElementById('rf-actual').value   = '';
   document.getElementById('rf-discount').value = '';
+  document.getElementById('rf-disc-rows').innerHTML = '';
   document.getElementById('rf-amount').value   = '';
   document.getElementById('rf-note').value   = '';
   document.getElementById('rf-date').value   = new Date().toISOString().split('T')[0];
@@ -9203,13 +9211,15 @@ function openRefundModal(refundId, prefillCustId) {
       }
       document.getElementById('rf-paid').value     = r.paid;
       document.getElementById('rf-actual').value   = r.actual;
-      document.getElementById('rf-discount').value = r.discount || 0;
+      _rfDiscountsOf(r).forEach(d => addRfDiscRow(d));
+      _rfSumDiscounts();
       document.getElementById('rf-amount').value   = r.refundAmt;
       document.getElementById('rf-note').value   = r.note || '';
       document.getElementById('rf-date').value   = r.date;
       (r.diffItems || []).forEach(item => addRfDiffRow(item));
     }
   }
+  if (!document.getElementById('rf-disc-rows').children.length) addRfDiscRow();   // แถวว่างพร้อมกรอก
   document.getElementById('refund-modal').classList.add('open');
 }
 
@@ -9290,6 +9300,45 @@ function calcRefundAmount() {
   const ref = Math.max(0, paid - actual + discount);
   document.getElementById('rf-amount').value = ref;
 }
+
+// ── ส่วนลดหลายรายการ ──  เก็บใน r.discounts = [{label, amount}] และ r.discount = ยอดรวม (ของเดิมมีแต่ r.discount)
+function _rfDiscountsOf(r) {
+  const list = Object.values((r && r.discounts) || {}).filter(d => d && Number(d.amount) > 0);
+  if (list.length) return list;
+  return (r && Number(r.discount) > 0) ? [{ label: '', amount: Number(r.discount) }] : [];
+}
+// ชื่อที่แสดงบนใบเสร็จ: ไม่ระบุ → "ส่วนลด" · ระบุ "ค่าอาหาร" → "ส่วนลด (ค่าอาหาร)" · พิมพ์ขึ้นต้นด้วย "ส่วนลด" แล้ว → ใช้ตามที่พิมพ์
+function _rfDiscountLabel(label) {
+  const t = String(label || '').trim();
+  return !t ? 'ส่วนลด' : (t.startsWith('ส่วนลด') ? t : `ส่วนลด (${t})`);
+}
+function addRfDiscRow(d) {
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;gap:6px;margin-bottom:5px;align-items:center';
+  row.innerHTML = `
+    <input type="text" aria-label="ส่วนลดของอะไร" placeholder="ส่วนลดของอะไร" autocomplete="off"
+      style="flex:1;min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:5px;font-size:12px">
+    <input type="number" min="0" aria-label="จำนวนเงินส่วนลด" placeholder="บาท" oninput="calcRfDiscount()"
+      style="width:110px;padding:5px 6px;border:1px solid var(--border);border-radius:5px;font-size:12px;text-align:right">
+    <button type="button" title="ลบส่วนลดแถวนี้" onclick="this.parentElement.remove();calcRfDiscount()"
+      style="width:24px;height:24px;border:1px solid #f5b8b0;border-radius:5px;cursor:pointer;font-size:13px;color:var(--danger);background:var(--danger-light)">×</button>`;
+  const [label, amount] = row.querySelectorAll('input');
+  label.value  = d?.label || '';              // ใส่ผ่าน .value กันอักขระพิเศษทำ HTML เพี้ยน
+  amount.value = d?.amount || '';
+  document.getElementById('rf-disc-rows').appendChild(row);
+}
+function getRfDiscounts() {
+  return Array.from(document.getElementById('rf-disc-rows').children).map(row => {
+    const [label, amount] = row.querySelectorAll('input');
+    return { label: label.value.trim(), amount: parseFloat(amount.value) || 0 };
+  }).filter(d => d.amount > 0);
+}
+function _rfSumDiscounts() {
+  const sum = Math.round(getRfDiscounts().reduce((t, d) => t + d.amount, 0) * 100) / 100;
+  document.getElementById('rf-discount').value = sum || '';
+  return sum;
+}
+function calcRfDiscount() { _rfSumDiscounts(); calcRefundAmount(); }
 
 // Diff items rows
 let _rfDiffRowId = 0;
@@ -9399,7 +9448,8 @@ function saveRefund() {
   const custId    = document.getElementById('rf-cust-id').value;
   const paid      = parseFloat(document.getElementById('rf-paid').value)     || 0;
   const actual    = parseFloat(document.getElementById('rf-actual').value)   || 0;
-  const discount  = parseFloat(document.getElementById('rf-discount').value) || 0;
+  const discounts = getRfDiscounts();
+  const discount  = _rfSumDiscounts();
   const refundAmt = parseFloat(document.getElementById('rf-amount').value)   || 0;
   const date      = document.getElementById('rf-date').value;
   const note      = document.getElementById('rf-note').value.trim();
@@ -9412,9 +9462,9 @@ function saveRefund() {
 
   if (_rfEditId) {
     const idx = refunds.findIndex(r => r.id === _rfEditId);
-    if (idx >= 0) refunds[idx] = { ...refunds[idx], custId, paid, actual, discount, refundAmt, diffItems, date, note, custAddress, custPhone };
+    if (idx >= 0) refunds[idx] = { ...refunds[idx], custId, paid, actual, discount, discounts, refundAmt, diffItems, date, note, custAddress, custPhone };
   } else {
-    refunds.push({ id: 'RF'+Date.now(), custId, paid, actual, discount, refundAmt, diffItems, date, note, custAddress, custPhone, createdAt: new Date().toISOString() });
+    refunds.push({ id: 'RF'+Date.now(), custId, paid, actual, discount, discounts, refundAmt, diffItems, date, note, custAddress, custPhone, createdAt: new Date().toISOString() });
   }
   closeModal('refund-modal');
   renderRefundList();
@@ -9560,7 +9610,7 @@ function printRefundReceipt(id) {
           </tr>
           <tr><td style="padding:6px 10px;border-bottom:1px solid #eee">จำนวนที่ลูกค้าชำระ</td><td style="padding:6px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee">฿${fmt(r.paid)}</td></tr>
           <tr><td style="padding:6px 10px;border-bottom:1px solid #eee">ค่าใช้จ่ายทั้งหมด</td><td style="padding:6px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee">฿${fmt(r.actual)}</td></tr>
-          ${(r.discount||0) > 0 ? `<tr><td style="padding:6px 10px;border-bottom:1px solid #eee;color:#c2588a">ส่วนลด</td><td style="padding:6px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee;color:#c2588a">฿${fmt(r.discount)}</td></tr>
+          ${(r.discount||0) > 0 ? _rfDiscountsOf(r).map(d => `<tr><td style="padding:6px 10px;border-bottom:1px solid #eee;color:#c2588a">${_auditEsc(_rfDiscountLabel(d.label))}</td><td style="padding:6px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee;color:#c2588a">฿${fmt(d.amount)}</td></tr>`).join('') + `
           <tr><td style="padding:6px 10px;border-bottom:1px solid #eee;font-weight:600">ค่าใช้จ่ายทั้งหมดหลังหักส่วนลด</td><td style="padding:6px 10px;text-align:right;font-family:monospace;border-bottom:1px solid #eee;font-weight:600">฿${fmt(Math.max(0, (r.actual||0) - (r.discount||0)))}</td></tr>` : ''}
           <tr style="background:#fef6f8">
             <td style="padding:7px 10px;font-weight:700">ค่าใช้จ่ายคืนลูกค้า</td>
