@@ -7892,7 +7892,16 @@ function renderReceiptContent() {
       _qtyPriceEdited: prev._qtyPriceEdited || false,
     };
   });
-  _rcptLineItems  = [...nonReq, ...newSubItems];
+  // รายการส่วนต่าง (req) ต้องอยู่ติดใต้หัวข้อ "ค่าส่วนต่างอื่นๆ" เสมอ — แถวที่ผู้ใช้เพิ่มเอง (เช่น ส่วนลด) ต่อท้ายลงไป ไม่แทรกคั่นกลาง
+  // ตำแหน่งแทรก = ที่เดิมของรายการ req ตัวแรก · ถ้ายังไม่มี req เลย = ถัดจากแถว row_2 (หัวข้อส่วนต่าง)
+  let _reqAt = _rcptLineItems.findIndex(r => r.isReq);
+  if (_reqAt >= 0) {
+    _reqAt = _rcptLineItems.slice(0, _reqAt).filter(r => !r.isReq).length;
+  } else {
+    const r2 = nonReq.findIndex(r => r.id === 'row_2');
+    _reqAt = r2 >= 0 ? r2 + 1 : nonReq.length;
+  }
+  _rcptLineItems  = [...nonReq.slice(0, _reqAt), ...newSubItems, ...nonReq.slice(_reqAt)];
 
   // Only re-render editor if not triggered by user typing in editor
   if (!window._rcptEditorTyping) renderRcptEditor();
