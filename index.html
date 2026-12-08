@@ -2936,6 +2936,9 @@ if ('serviceWorker' in navigator) {
             <option value="">ทุกสถานะ</option>
             <option value="paid">ชำระแล้ว</option><option value="partial">บางส่วน</option><option value="unpaid">ยังไม่ชำระ</option>
           </select>
+          <select id="bf-account" aria-label="กรองตามบัญชีหรือช่องทางที่ชำระ" onchange="billPage=1;renderBilling()" style="grid-column:1/-1;max-width:100%">
+            <option value="">ทุกบัญชี / ช่องทาง</option>
+          </select>
         </div>
         <div style="overflow-x:auto">
           <table>
@@ -2951,6 +2954,7 @@ if ('serviceWorker' in navigator) {
           <span>ค่าบริการรวม ฿<span id="bill-sum-total">0</span></span>
           <span>ชำระแล้ว ฿<span id="bill-sum-paid">0</span></span>
           <span>คงเหลือ ฿<span id="bill-sum-remain">0</span></span>
+          <span id="bill-sum-channel" style="display:none;font-weight:700;color:var(--accent)"></span>
         </div>
         <div class="pagination" id="bill-pagination"></div>
       </div>
@@ -5141,8 +5145,90 @@ function setMonth(m){
   updateDashboard();
 }
 
-function filteredBilling() {
-  let data = customers.filter(c => !isInactive(c.id) && !isTransferred(c.id) && !isBeforeStart(c, currentMonth)); // ไม่แสดงลูกค้าที่ยังไม่ถึงเดือนเริ่มบริการ หรือย้ายสาขาแล้ว
+// ── กรองตามบัญชี / ช่องทางที่รับเงิน ──
+// ระบบเก็บแค่ "ช่องทาง" ต่อการชำระ ส่วนบัญชีปลายทางของการโอนใช้บัญชีที่ตั้งไว้ในข้อมูลลูกค้า (จัดกลุ่มตามตัวเลขบัญชี)
+function _billAccKey(c) {
+  const digits = String(c?.account_no || '').replace(/\D/g, '');
+  return 'acc:' + (digits || 'none');
+}
+// เงินที่รับจริงของเดือนนั้น แยกตามช่องทาง (แบ่งงวด: นับเฉพาะงวดที่ชำระแล้ว ซึ่งแต่ละงวดคนละช่องทางได้)
+function _billPayParts(c, month) {
+  const p = payments[payKey(c.id, month)];
+  if (!p) return [];
+  const list = p.installments
+    ? Object.values(p.installments).filter(i => i && i.paidDate)
+    : [p];
+  return list.filter(x => Number(x.amount) > 0).map(x => {
+    const ch = x.channel || 'โอนเงิน';
+    return { key: ch === 'โอนเงิน' ? _billAccKey(c) : 'ch:' + ch, channel: ch, amount: Number(x.amount) };
+  });
+}
+function _billPartMatches(part, filter) {
+  return filter === 'transfer' ? part.key.startsWith('acc:') : part.key === filter;
+}
+// ชื่อบัญชีที่แสดง: ใช้รูปแบบที่พบบ่อยที่สุดของเลขบัญชีนั้น (ข้อมูลบางรายเว้นวรรค/ขีดไม่เหมือนกัน)
+function _billAccLabels() {
+  const seen = {};
+  customers.forEach(c => {
+    const key = _billAccKey(c);
+    if (key === 'acc:none') return;
+    const label = [String(c.bank || '').replace('ธนาคาร', '').trim(), String(c.account_no).trim(), String(c.account_name || '').replace(/\s+/g, ' ').trim()]
+      .filter(Boolean).join(' · ');
+    (seen[key] = seen[key] || {})[label] = (seen[key][label] || 0) + 1;
+  });
+  const out = { 'acc:none': 'โอนเงิน (ลูกค้ายังไม่ได้ระบุบัญชี)' };
+  Object.entries(seen).forEach(([k, v]) => { out[k] = Object.entries(v).sort((a, b) => b[1] - a[1])[0][0]; });
+  return out;
+}
+// ตัวเลือกใน dropdown พร้อมจำนวนราย/ยอดเงินของเดือนที่เลือก (ตามสาขา/สถานะ/คำค้นที่กรองอยู่)
+function _renderBillAccountOptions() {
+  const sel = document.getElementById('bf-account');
+  if (!sel) return;
+  const current = sel.value;
+  const sums = {};   // key → { ids:Set, amount }
+  const add = (key, id, amount) => {
+    const t = sums[key] = sums[key] || { ids: new Set(), amount: 0 };
+    t.ids.add(id); t.amount += amount;
+  };
+  filteredBilling(true).forEach(c => _billPayParts(c, currentMonth).forEach(part => {
+    add(part.key, c.id, part.amount);
+    if (part.key.startsWith('acc:')) add('transfer', c.id, part.amount);
+  }));
+  const labels = _billAccLabels();
+  const opt = (key, label) => {
+    const t = sums[key];
+    return `<option value="${_escHtmlMemo(key)}">${_escHtmlMemo(label)} — ${t ? t.ids.size : 0} ราย ฿${fmt(t ? t.amount : 0)}</option>`;
+  };
+  const accKeys = Object.keys(sums).filter(k => k.startsWith('acc:'));
+  if (current.startsWith('acc:') && !accKeys.includes(current)) accKeys.push(current);   // คงตัวที่เลือกไว้แม้เดือนนี้ไม่มียอด
+  accKeys.sort((a, b) => (sums[b]?.amount || 0) - (sums[a]?.amount || 0));
+  const others = Object.keys(sums).filter(k => k.startsWith('ch:') && k !== 'ch:เงินสด');
+  if (current.startsWith('ch:') && current !== 'ch:เงินสด' && !others.includes(current)) others.push(current);
+  const html = '<option value="">ทุกบัญชี / ช่องทาง</option>'
+    + opt('ch:เงินสด', '💵 เงินสด')
+    + opt('transfer', '🏦 โอนเงิน (ทุกบัญชี)')
+    + others.map(k => opt(k, k.slice(3))).join('')
+    + (accKeys.length ? `<optgroup label="บัญชีที่รับโอน">${accKeys.map(k => opt(k, labels[k] || k.slice(4))).join('')}</optgroup>` : '');
+  if (sel._html !== html) { sel.innerHTML = html; sel._html = html; }
+  sel.value = current;
+}
+// ป้ายช่องทางใต้ยอด "ชำระแล้ว" ในตาราง
+function _billChannelTag(c, month) {
+  const names = [...new Set(_billPayParts(c, month).map(p => p.channel))];
+  if (!names.length) return '';
+  const text = names.map(n => n === 'เงินสด' ? '💵 เงินสด' : n === 'โอนเงิน' ? '🏦 โอน' : _escHtmlMemo(n)).join(' + ');
+  return `<div style="font-size:11px;font-weight:500;color:var(--text3);white-space:nowrap">${text}</div>`;
+}
+
+function _billIsClosed(id) { return isInactive(id) || isTransferred(id); }
+
+function filteredBilling(ignoreAccount) {
+  const account = ignoreAccount ? '' : document.getElementById('bf-account')?.value;
+  // ปกติไม่แสดงลูกค้าที่คืนเคส/ย้ายสาขาแล้ว/ยังไม่ถึงเดือนเริ่มบริการ
+  // แต่ตอนดูตามบัญชี/ช่องทาง ต้องรวมรายที่มีเงินเข้าเดือนนั้นด้วย ไม่งั้นยอดต่อบัญชีจะขาด
+  const withClosed = ignoreAccount || !!account;
+  let data = customers.filter(c => (!_billIsClosed(c.id) && !isBeforeStart(c, currentMonth))
+    || (withClosed && _billPayParts(c, currentMonth).length > 0));
   const branch = document.getElementById('bf-branch')?.value;
   const status = document.getElementById('bf-status')?.value;
   if(branch) data = data.filter(c=>c.branch===branch);
@@ -5150,10 +5236,12 @@ function filteredBilling() {
   if(searchQuery) data = data.filter(c=>
     c.name.toLowerCase().includes(searchQuery)||c.id.toLowerCase().includes(searchQuery)
   );
+  if(account) data = data.filter(c=>_billPayParts(c,currentMonth).some(p=>_billPartMatches(p,account)));
   return data;
 }
 
 function renderBilling() {
+  _renderBillAccountOptions();
   const data = filteredBilling();
   const pages = Math.ceil(data.length/PER_PAGE);
   if(billPage>pages) billPage=1;
@@ -5180,6 +5268,14 @@ function renderBilling() {
   document.getElementById('bill-sum-total').textContent=fmt(totalFee);
   document.getElementById('bill-sum-paid').textContent=fmt(totalPaid);
   document.getElementById('bill-sum-remain').textContent=fmt(totalFee-totalPaid);
+  const account = document.getElementById('bf-account')?.value;
+  const chSum = document.getElementById('bill-sum-channel');
+  if (account) {
+    const got = data.reduce((s,c)=>s+_billPayParts(c,currentMonth).filter(p=>_billPartMatches(p,account)).reduce((t,p)=>t+p.amount,0),0);
+    const what = account==='ch:เงินสด' ? 'รับเงินสด' : account==='transfer' ? 'รับโอนรวม' : account.startsWith('ch:') ? 'รับทาง'+account.slice(3) : account==='acc:none' ? 'รับโอน (ไม่ระบุบัญชี)' : 'รับเข้าบัญชีนี้';
+    chSum.textContent = `${what} ฿${fmt(got)} (${data.length} ราย)`;
+  }
+  chSum.style.display = account ? '' : 'none';
 
   document.getElementById('bill-tbody').innerHTML = slice.map(c=>{
     const k    = payKey(c.id,currentMonth);
@@ -5189,14 +5285,14 @@ function renderBilling() {
     const hasDiff = tot !== c.fee;
     return `<tr>
       <td class="td-id">${c.id}</td>
-      <td class="td-name">${c.name}</td>
+      <td class="td-name">${c.name}${_billIsClosed(c.id) ? `<div style="font-size:11px;font-weight:500;color:var(--danger)">${isInactive(c.id) ? 'คืนเคสแล้ว' : 'ย้ายสาขาแล้ว'}</div>` : ''}</td>
       <td class="td-branch">${branchTag(c.branch)}</td>
       <td class="td-fee">
         ฿${fmt(tot)}
         ${hasDiff ? `<div style="font-size:10px;color:var(--text3)">ฐาน ฿${fmt(c.fee)}</div>` : ''}
       </td>
       <td style="font-size:12px"><div style="font-weight:500">${c.bank.replace('ธนาคาร','')}</div><div style="color:var(--text3)">${c.account_no}</div></td>
-      <td class="td-fee" style="color:${s==='paid'?'var(--paid)':s==='partial'?'var(--warning)':'var(--text3)'}">฿${fmt(p?.amount||0)}</td>
+      <td class="td-fee" style="color:${s==='paid'?'var(--paid)':s==='partial'?'var(--warning)':'var(--text3)'}">฿${fmt(p?.amount||0)}${_billChannelTag(c,currentMonth)}</td>
       <td>${(() => {
         if (p?.installments?.length >= 2) {
           return `<div style="font-size:11px;white-space:nowrap">${p.installments.map((it, i) => {
@@ -5253,7 +5349,7 @@ function toggleInvoiced(custId, month) {
 }
 
 function markAllPaid(){
-  filteredBilling().forEach(c=>{
+  filteredBilling().filter(c=>!_billIsClosed(c.id)).forEach(c=>{
     const k=payKey(c.id,currentMonth);
     if(!payments[k]||payments[k].amount<c.fee){
       payments[k]={amount:c.fee,channel:'โอนเงิน',date:new Date().toISOString().split('T')[0],note:'ชำระครบ'};
