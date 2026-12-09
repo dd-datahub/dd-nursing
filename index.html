@@ -4383,6 +4383,11 @@ if ('serviceWorker' in navigator) {
         <!-- การ์ดแต่ละงวด (สร้างโดย _renderRcptSplitCards) -->
         <div id="rcpt-si-cards"></div>
         <div id="rcpt-split-bal-warn" style="display:none;margin-top:8px;font-size:11px;padding:6px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#dc2626"></div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed #86efac;font-size:12px">
+          <button type="button" class="btn btn-sm btn-primary" onclick="rcptPutSchedule()">📅 ใส่ตารางงวดในใบเสร็จหลัก</button>
+          <button type="button" class="btn btn-sm" onclick="rcptRemoveSchedule()">เอาตารางงวดออก</button>
+          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="rcpt-split-show-amt"> แสดงยอดเงินแต่ละงวด</label>
+        </div>
       </div>
 
       <div id="rcpt-items-editor" style="display:flex;flex-direction:column;gap:4px"></div>
@@ -7350,6 +7355,8 @@ function printReceipt(custId, month) {
           _rcptLineItems.push(r);
         }
       });
+      // ถ้าเคยเลื่อนลำดับเอง → เรียงตามที่บันทึกไว้
+      if (_savedEdits.some(r => r._manualOrder)) _rcptLineItems = _rcptRestoreOrder(_rcptLineItems, _savedEdits);
     } else {
       _rcptLineItems = _freshItems;
     }
@@ -7475,9 +7482,26 @@ function renderRcptEditor() {
     try { savedPos = activeEl.selectionStart; } catch(e) {}
   }
 
+  const _slots = _rcptVisibleSlots();
+  const _visible = _slots.map(k => _rcptLineItems[k]);
+  const moveBtns = i => [[-1, '▲', 'เลื่อนขึ้น'], [1, '▼', 'เลื่อนลง']].map(([dir, icon, title]) => {
+    const can = !!_rcptReorder(_visible, _slots.indexOf(i), dir);
+    return `<button type="button" onclick="rcptMoveRow(${i},${dir})" title="${title}" aria-label="${title}" ${can ? '' : 'disabled'}
+      style="width:24px;height:24px;border:1px solid var(--border);border-radius:4px;font-size:9px;flex-shrink:0;background:var(--surface);color:var(--text2);cursor:${can ? 'pointer' : 'default'};opacity:${can ? 1 : .3}">${icon}</button>`;
+  }).join('');
+
   el.innerHTML = _rcptLineItems.map((row, i) => {
     // โหมดค่าส่วนต่างเท่านั้น: ซ่อนค่าดูแล (row_1) และส่วนลด แต่คง index เดิมเพื่อให้ตัวแก้ไขอ้างอิง _rcptLineItems ถูกต้อง
-    if (_rcptOtherOnly && (row.id === 'row_1' || (row.isDiscount && !row.forOther))) return '';
+    if (!_rcptRowVisible(row)) return '';
+    if (row.isNote) {   // แถวตารางงวด: แก้ได้เฉพาะข้อความ
+      return `<div style="display:flex;align-items:center;gap:4px;padding:6px 4px;border-bottom:1px solid var(--border-light,#eae3d5);background:#f0fdf4;border-left:3px solid #86efac;padding-left:${row.noteChild ? '18px' : '4px'}">
+        <span style="font-size:11px;color:var(--text3);width:18px;text-align:right;flex-shrink:0">${i+1}</span>
+        ${moveBtns(i)}
+        <input type="text" data-rcpt-row="${i}" data-rcpt-field="label" value="${_escHtmlMemo(row.label)}" oninput="rcptUpdateRow(${i},'label',this.value)" placeholder="ข้อความ..."
+          style="flex:1;padding:5px 8px;border:1px solid var(--border);border-radius:5px;font-size:13px;min-width:0;width:100%">
+        <button onclick="rcptRemoveRow(${i})" style="width:24px;height:24px;border:1px solid #f5b8b0;border-radius:4px;cursor:pointer;font-size:14px;color:var(--danger);background:var(--danger-light);flex-shrink:0">×</button>
+      </div>`;
+    }
     const isDiscBg = row.isDiscount ? 'background:#fff5f5;border-left:3px solid #f87171;padding-left:10px;' : '';
     const isSubBg  = row.isSub      ? 'background:#f9f9f6;border-left:3px solid var(--accent);padding-left:10px;' : '';
     const rowBg    = row.isDiscount ? isDiscBg : isSubBg;
@@ -7495,6 +7519,7 @@ function renderRcptEditor() {
     return `<div style="display:flex;flex-direction:column;gap:4px;padding:6px 4px;border-bottom:1px solid var(--border-light,#eae3d5);${rowBg}">
       <div style="display:flex;align-items:center;gap:4px">
         <span style="font-size:11px;color:var(--text3);width:18px;text-align:right;flex-shrink:0">${i+1}</span>
+        ${moveBtns(i)}
         ${subBtn}
         ${discTag}
         <input type="text" data-rcpt-row="${i}" data-rcpt-field="label" value="${row.label.replace(/"/g,'&quot;')}" oninput="rcptUpdateRow(${i},'label',this.value)"
@@ -7502,7 +7527,7 @@ function renderRcptEditor() {
           style="flex:1;padding:5px 8px;${labelBorder}border-radius:5px;font-size:13px;min-width:0;width:100%">
         <button onclick="rcptRemoveRow(${i})" style="width:24px;height:24px;border:1px solid #f5b8b0;border-radius:4px;cursor:pointer;font-size:14px;color:var(--danger);background:var(--danger-light);flex-shrink:0">×</button>
       </div>
-      <div style="display:flex;align-items:center;gap:4px;padding-left:${row.isDiscount?'24px':'46px'}">
+      <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding-left:${row.isDiscount?'24px':'46px'}">
         ${!row.isDiscount ? `<span style="font-size:11px;color:var(--text3);flex-shrink:0">จำนวน</span>
         <input type="number" data-rcpt-row="${i}" data-rcpt-field="qty" value="${row.qty}" placeholder="—" oninput="rcptUpdateRow(${i},'qty',this.value)"
           style="width:64px;padding:4px 6px;border:1px solid var(--border);border-radius:5px;font-size:12px;text-align:center">` : ''}
@@ -7560,6 +7585,120 @@ function rcptUpdateRow(i, field, val) {
   _saveRcptEdits();
 }
 
+// ===== ลำดับแถวในใบเสร็จ =====
+// แทนที่รายการเบิก (req) ด้วยข้อมูลล่าสุดโดยคงตำแหน่งเดิม · ของที่เพิ่งเบิกใหม่ต่อท้าย req ตัวสุดท้าย
+// ถ้ายังไม่มี req เลย → ถัดจากหัวข้อ "ค่าส่วนต่างอื่นๆ" (row_2)
+function _rcptMergeReqRows(current, freshReq) {
+  const byId = new Map(freshReq.map(r => [r.id, r]));
+  const out = [];
+  let insertAt = -1;
+  current.forEach(r => {
+    if (!r.isReq) { out.push(r); return; }
+    if (byId.has(r.id)) { out.push(byId.get(r.id)); byId.delete(r.id); }
+    insertAt = out.length;
+  });
+  if (insertAt < 0) {
+    const i = out.findIndex(r => r.id === 'row_2');
+    insertAt = i >= 0 ? i + 1 : out.length;
+  }
+  out.splice(insertAt, 0, ...byId.values());
+  return out;
+}
+function _rcptRestoreOrder(items, saved) {
+  const pos = new Map(saved.map((r, i) => [r.id, i]));
+  const known = items.filter(r => pos.has(r.id)).sort((x, y) => pos.get(x.id) - pos.get(y.id));
+  const added = items.filter(r => !pos.has(r.id));
+  const base = [...added.filter(r => !r.isReq), ...known];
+  base.forEach(r => { r._manualOrder = true; });
+  return _rcptMergeReqRows(base, [...base.filter(r => r.isReq), ...added.filter(r => r.isReq)]);
+}
+function _rcptIsChild(r) { return !!(r.isSub || r.noteChild); }
+function _rcptRowVisible(r) {   // โหมดค่าส่วนต่างเท่านั้น ซ่อนค่าดูแล ตารางงวด และส่วนลดของใบเสร็จเต็ม
+  return !_rcptOtherOnly || !(r.id === 'row_1' || r.isNote || (r.isDiscount && !r.forOther));
+}
+// หัวข้อหลักย้ายไปพร้อมแถวย่อยของมัน · แถวย่อยเลื่อนทีละแถว · คืน null ถ้าเลื่อนต่อไม่ได้
+function _rcptReorder(list, i, dir) {
+  const row = list[i];
+  if (!row) return null;
+  if (_rcptIsChild(row)) {
+    const j = i + dir;
+    if (j < 0 || j >= list.length) return null;
+    const out = [...list]; out[i] = list[j]; out[j] = row;
+    return out;
+  }
+  const blocks = [];
+  list.forEach(r => { if (blocks.length && _rcptIsChild(r)) blocks[blocks.length - 1].push(r); else blocks.push([r]); });
+  const from = blocks.findIndex(g => g[0] === row), to = from + dir;
+  if (from < 0 || to < 0 || to >= blocks.length) return null;
+  [blocks[from], blocks[to]] = [blocks[to], blocks[from]];
+  return blocks.flat();
+}
+function _rcptVisibleSlots() {
+  return _rcptLineItems.map((r, k) => _rcptRowVisible(r) ? k : -1).filter(k => k >= 0);
+}
+function rcptMoveRow(i, dir) {
+  const slots = _rcptVisibleSlots();
+  const out = _rcptReorder(slots.map(k => _rcptLineItems[k]), slots.indexOf(i), dir);
+  if (!out) return;
+  slots.forEach((k, n) => { _rcptLineItems[k] = out[n]; });
+  _rcptLineItems.forEach(r => { r._manualOrder = true; });
+  renderRcptEditor();
+  reRenderReceipt();
+  _saveRcptEdits();
+}
+// เพิ่มแถวใหม่ต่อท้าย แต่ไม่ลงไปใต้ตารางงวดที่อยู่ท้ายใบเสร็จ
+function _rcptPushRow(row) {
+  let at = _rcptLineItems.length;
+  while (at > 0 && _rcptLineItems[at - 1].isNote) at--;
+  _rcptLineItems.splice(at, 0, row);
+}
+
+// ===== ตารางแบ่งชำระบนใบเสร็จหลัก (ข้อความอย่างเดียว ไม่คิดเป็นยอดเงิน) =====
+function _rcptThaiRange(from, to) {
+  if (!from && !to) return '';
+  if (!from || !to || from === to) return fmtDateThai(from || to);
+  const end = fmtDateThai(to);
+  if (from.slice(0, 7) === to.slice(0, 7)) return `${parseInt(from.slice(8), 10)}-${end}`;
+  const start = fmtDateThai(from);
+  return from.slice(0, 4) === to.slice(0, 4) ? `${start.replace(/ \d{4}$/, '')} - ${end}` : `${start} - ${end}`;
+}
+function rcptPutSchedule() {
+  const showAmt = document.getElementById('rcpt-split-show-amt')?.checked;
+  const stamp = Date.now();
+  const mk = (k, label) => ({ id: `note_${stamp}_${k}`, label, qty: '', price: '', amount: 0,
+    isSub: false, isOther: false, isReq: false, isDiscount: false, isNote: true, noteChild: k > 0 });
+  const rows = [mk(0, `แบ่งชำระเป็น ${_rcptSplitCount} งวด`)];
+  for (let i = 1; i <= _rcptSplitCount; i++) {
+    const val = f => document.getElementById(`rcpt-si${i}-${f}`)?.value || '';
+    const range = _rcptThaiRange(val('from'), val('to'));
+    const amt = parseFloat(val('amt')) || 0;
+    rows.push(mk(i, `ชำระงวดที่ ${i}` + (range ? `   วันที่ ${range}` : '') + (showAmt && amt ? `   จำนวน ฿${fmt(amt)}` : '')));
+  }
+  // มีตารางเดิมอยู่ → แทนที่ตรงตำแหน่งเดิม
+  let at = _rcptLineItems.findIndex(r => r.isNote);
+  _rcptLineItems = _rcptLineItems.filter(r => !r.isNote);
+  if (at < 0) at = _rcptLineItems.length;
+  if (_rcptLineItems.some(r => r._manualOrder)) rows.forEach(r => { r._manualOrder = true; });
+  _rcptLineItems.splice(at, 0, ...rows);
+  renderRcptEditor();
+  reRenderReceipt();
+  _saveRcptEdits();
+}
+function rcptRemoveSchedule() {
+  if (!_rcptLineItems.some(r => r.isNote)) return;
+  _rcptLineItems = _rcptLineItems.filter(r => !r.isNote);
+  renderRcptEditor();
+  reRenderReceipt();
+  _saveRcptEdits();
+}
+function _rcptNoteRowHtml(item) {
+  const style = item.noteChild ? 'font-size:12px;color:#444;padding-left:20px;font-weight:400' : 'font-weight:600';
+  return `<tr>
+    <td style="color:#888;font-size:11px">${item.noteChild ? '↳' : ''}</td>
+    <td colspan="4" style="text-align:left;font-family:inherit;white-space:pre-wrap;${style}">${_escHtmlMemo(item.label)}</td>
+  </tr>`;
+}
+
 function rcptToggleSub(i) {
   if (!_rcptLineItems[i]) return;
   _rcptLineItems[i].isSub = !_rcptLineItems[i].isSub;
@@ -7570,7 +7709,7 @@ function rcptToggleSub(i) {
 
 function rcptAddRow() {
   // โหมดค่าส่วนต่างเท่านั้น: แถวใหม่เป็นรายการย่อย (isSub) เพื่อให้ถูกนับในยอดค่าส่วนต่าง
-  _rcptLineItems.push({ id:'row_'+Date.now(), label:'', qty:1, price:0, amount:0, isSub:_rcptOtherOnly, isOther:false, isReq:false, isDiscount:false });
+  _rcptPushRow({ id:'row_'+Date.now(), label:'', qty:1, price:0, amount:0, isSub:_rcptOtherOnly, isOther:false, isReq:false, isDiscount:false });
   renderRcptEditor();
   reRenderReceipt();
   _saveRcptEdits();
@@ -7617,7 +7756,7 @@ function rcptToggleOtherOnly() {
 }
 
 function rcptAddDiscount() {
-  _rcptLineItems.push({ id:'disc_'+Date.now(), label:'', qty:1, price:0, amount:0, isSub:false, isOther:false, isReq:false, isDiscount:true, forOther:_rcptOtherOnly });
+  _rcptPushRow({ id:'disc_'+Date.now(), label:'', qty:1, price:0, amount:0, isSub:false, isOther:false, isReq:false, isDiscount:true, forOther:_rcptOtherOnly });
   renderRcptEditor();
   reRenderReceipt();
   _saveRcptEdits();
@@ -7969,7 +8108,6 @@ function renderReceiptContent() {
   const _existingReqMap = {};
   _rcptLineItems.forEach(r => { if (r.isReq) _existingReqMap[r.id] = r; });
 
-  const nonReq      = _rcptLineItems.filter(r => !r.isReq);
   const newSubItems = newDefaults.filter(r => {
     if (!r.isReq) return false;
     const itemId = r.id && r.id.startsWith('req_') ? r.id.slice(4) : r.id;
@@ -7986,18 +8124,10 @@ function renderReceiptContent() {
       amount: prev._qtyPriceEdited ? prev.amount : r.amount,
       _labelEdited:    prev._labelEdited    || false,
       _qtyPriceEdited: prev._qtyPriceEdited || false,
+      _manualOrder:    prev._manualOrder    || false,
     };
   });
-  // รายการส่วนต่าง (req) ต้องอยู่ติดใต้หัวข้อ "ค่าส่วนต่างอื่นๆ" เสมอ — แถวที่ผู้ใช้เพิ่มเอง (เช่น ส่วนลด) ต่อท้ายลงไป ไม่แทรกคั่นกลาง
-  // ตำแหน่งแทรก = ที่เดิมของรายการ req ตัวแรก · ถ้ายังไม่มี req เลย = ถัดจากแถว row_2 (หัวข้อส่วนต่าง)
-  let _reqAt = _rcptLineItems.findIndex(r => r.isReq);
-  if (_reqAt >= 0) {
-    _reqAt = _rcptLineItems.slice(0, _reqAt).filter(r => !r.isReq).length;
-  } else {
-    const r2 = nonReq.findIndex(r => r.id === 'row_2');
-    _reqAt = r2 >= 0 ? r2 + 1 : nonReq.length;
-  }
-  _rcptLineItems  = [...nonReq.slice(0, _reqAt), ...newSubItems, ...nonReq.slice(_reqAt)];
+  _rcptLineItems = _rcptMergeReqRows(_rcptLineItems, newSubItems);
 
   // Only re-render editor if not triggered by user typing in editor
   if (!window._rcptEditorTyping) renderRcptEditor();
@@ -8024,6 +8154,8 @@ function renderReceiptContent() {
     const qty    = parseFloat(item.qty) || 0;
     const price  = parseFloat(item.price) || 0;
     const amount = Math.abs(parseFloat(item.amount) || qty * price);
+
+    if (item.isNote) { rowsArr.push({ html: _rcptNoteRowHtml(item), isSub: false }); return; }
 
     // ── Discount row — render separately ──
     if (item.isDiscount) {
@@ -8449,7 +8581,7 @@ function buildOtherChargesReceipt() {
 
   // ตัดแถวค่าดูแล (row_1) และส่วนลด ออก เหลือแค่หัวข้อค่าส่วนต่าง + รายการย่อย
   // ส่วนลดที่สร้างในโหมดนี้ (forOther) เท่านั้นที่แสดงในใบเสร็จส่วนต่าง — ส่วนลดของใบเสร็จเต็ม (เช่น ลดค่าดูแล) ไม่ปนเข้ามา
-  const items = _rcptLineItems.filter(item => item.id !== 'row_1' && (!item.isDiscount || item.forOther));
+  const items = _rcptLineItems.filter(item => item.id !== 'row_1' && !item.isNote && (!item.isDiscount || item.forOther));
   const subItems = items.filter(item => item.isSub && !item.isDiscount);
   if (!subItems.length) return null;
 
