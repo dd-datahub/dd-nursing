@@ -4361,7 +4361,7 @@ if ('serviceWorker' in navigator) {
       <!-- Split-bill panel inside receipt modal -->
       <div id="rcpt-split-panel" style="display:none;margin-bottom:10px;padding:14px 16px;background:#f0fdf4;border:1.5px solid #86efac;border-radius:10px">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-          <div style="font-size:13px;font-weight:700;color:#c2588a">✂️ แบ่งจ่ายหลายงวด — ออกใบเสร็จให้ลูกค้า</div>
+          <div style="font-size:13px;font-weight:700;color:#c2588a">✂️ แบ่งจ่ายหลายงวด — แสดงในบิลใบเดียว</div>
           <div id="rcpt-split-total-display" style="font-size:12px;color:#c2588a;font-weight:600"></div>
         </div>
 
@@ -4377,20 +4377,21 @@ if ('serviceWorker' in navigator) {
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:12px;flex-wrap:wrap">
           <label for="rcpt-split-issue" style="font-weight:600;color:#c2588a">วันที่ออกใบเสร็จ</label>
           <input type="date" id="rcpt-split-issue" style="padding:4px 8px;border:1px solid #b0d8c0;border-radius:6px;font-size:12px">
-          <span style="color:#555">ใช้กับใบเสร็จทุกงวดที่พิมพ์จากแผงนี้ — แก้ได้ (ค่าเริ่มต้นตามช่อง "วันที่ออกใบเสร็จ" ด้านบน)</span>
+          <span style="color:#555">ใช้เฉพาะตอนพิมพ์แยกทีละงวด</span>
         </div>
 
         <!-- การ์ดแต่ละงวด (สร้างโดย _renderRcptSplitCards) -->
         <div id="rcpt-si-cards"></div>
         <div id="rcpt-split-bal-warn" style="display:none;margin-top:8px;font-size:11px;padding:6px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#dc2626"></div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed #86efac;font-size:12px">
-          <button type="button" class="btn btn-sm btn-primary" onclick="rcptPutSchedule()">📅 ใส่ตารางงวดในใบเสร็จหลัก</button>
+          <button type="button" class="btn btn-sm btn-primary" onclick="rcptPutSchedule()">📅 แสดงรายละเอียดงวดในบิลนี้</button>
           <button type="button" class="btn btn-sm" onclick="rcptRemoveSchedule()">เอาตารางงวดออก</button>
-          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="rcpt-split-show-amt"> แสดงยอดเงินแต่ละงวด</label>
+          <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="rcpt-split-show-amt" checked onchange="rcptPutSchedule()"> แสดงยอดเงินแต่ละงวด</label>
         </div>
       </div>
 
       <div id="rcpt-items-editor" style="display:flex;flex-direction:column;gap:4px"></div>
+      <div id="rcpt-sched-warn" style="display:none;margin-top:8px;font-size:12px;padding:6px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;color:#dc2626"></div>
       <!-- Add-requisition inline panel -->
       <div id="rcpt-add-req-panel" style="display:none;margin-top:8px;padding:10px 12px;background:#fffbeb;border:1px solid #f59e0b;border-radius:8px">
         <div style="font-size:12px;font-weight:600;color:#92400e;margin-bottom:8px">📦 เพิ่มรายการเบิกของ (แอดมินเพิ่มแทนพนักงาน)</div>
@@ -7361,6 +7362,7 @@ function printReceipt(custId, month) {
       _rcptLineItems = _freshItems;
     }
   }
+  _rcptSyncPaySchedule(custId, targetMonth);
 
   // Init month select — ± 3 เดือนจาก targetMonth (dynamic ไม่ lock ปี)
   const mSel = document.getElementById('rcpt-override-month');
@@ -7407,7 +7409,9 @@ function printReceipt(custId, month) {
 
 function reRenderReceipt() {
   if (!_rcptCtx) return;
+  const prevMonth = _rcptCtx.targetMonth;
   _rcptCtx.targetMonth = document.getElementById('rcpt-override-month').value;
+  if (prevMonth !== _rcptCtx.targetMonth) _rcptSyncPaySchedule(_rcptCtx.custId, _rcptCtx.targetMonth);
   // อัปเดตวันที่ชำระให้ตรงกับเดือนที่เลือก (ถ้ามีข้อมูลชำระ)
   const _newP = payments[payKey(_rcptCtx.custId, _rcptCtx.targetMonth)];
   document.getElementById('rcpt-pay-date').value = _newP?.date || '';
@@ -7662,34 +7666,76 @@ function _rcptThaiRange(from, to) {
   const start = fmtDateThai(from);
   return from.slice(0, 4) === to.slice(0, 4) ? `${start.replace(/ \d{4}$/, '')} - ${end}` : `${start} - ${end}`;
 }
-function rcptPutSchedule() {
-  const showAmt = document.getElementById('rcpt-split-show-amt')?.checked;
-  const stamp = Date.now();
-  const mk = (k, label) => ({ id: `note_${stamp}_${k}`, label, qty: '', price: '', amount: 0,
-    isSub: false, isOther: false, isReq: false, isDiscount: false, isNote: true, noteChild: k > 0 });
-  const rows = [mk(0, `แบ่งชำระเป็น ${_rcptSplitCount} งวด`)];
-  for (let i = 1; i <= _rcptSplitCount; i++) {
-    const val = f => document.getElementById(`rcpt-si${i}-${f}`)?.value || '';
-    const range = _rcptThaiRange(val('from'), val('to'));
-    const amt = parseFloat(val('amt')) || 0;
-    rows.push(mk(i, `ชำระงวดที่ ${i}` + (range ? `   วันที่ ${range}` : '') + (showAmt && amt ? `   จำนวน ฿${fmt(amt)}` : '')));
-  }
-  // มีตารางเดิมอยู่ → แทนที่ตรงตำแหน่งเดิม
+// insts = [{from, to, amount}] · fromPay = สร้างอัตโนมัติจากข้อมูลชำระ (ตามข้อมูลล่าสุดทุกครั้งที่เปิด)
+function _rcptScheduleRows(insts, showAmt, fromPay) {
+  const stamp = fromPay ? 'pay' : Date.now();
+  const mk = (k, label, extra) => ({ id: `note_${stamp}_${k}`, label, qty: '', price: '', amount: 0,
+    isSub: false, isOther: false, isReq: false, isDiscount: false, isNote: true, noteChild: k > 0, _fromPay: !!fromPay, ...extra });
+  const rows = [mk(0, `แบ่งชำระเป็น ${insts.length} งวด`)];
+  insts.forEach((it, i) => {
+    const range = _rcptThaiRange(it.from, it.to);
+    const amt = Number(it.amount) || 0;
+    rows.push(mk(i + 1, `ชำระงวดที่ ${i + 1}` + (range ? `   วันที่ ${range}` : '') + (showAmt && amt ? `   จำนวน ฿${fmt(amt)}` : ''),
+      { schedFrom: it.from || '', schedTo: it.to || '', schedAmt: amt }));
+  });
+  return rows;
+}
+function _rcptPlaceSchedule(rows) {   // มีตารางเดิม → แทนที่ตรงตำแหน่งเดิม · ไม่มี → ต่อท้าย
   let at = _rcptLineItems.findIndex(r => r.isNote);
   _rcptLineItems = _rcptLineItems.filter(r => !r.isNote);
   if (at < 0) at = _rcptLineItems.length;
   if (_rcptLineItems.some(r => r._manualOrder)) rows.forEach(r => { r._manualOrder = true; });
   _rcptLineItems.splice(at, 0, ...rows);
+}
+// เดือนที่บันทึกแบ่งงวดไว้ → ใส่รายละเอียดทุกงวดในบิลใบเดียวให้เอง
+// ไม่ทับตารางที่ปรับเอง · ไม่ใส่ซ้ำถ้าเคยพิมพ์แถวงวดเองไว้ · ไม่ใส่ถ้าเคยกดเอาออก (ยกเว้น force)
+function _rcptSyncPaySchedule(custId, month, force) {
+  const notes = _rcptLineItems.filter(r => r.isNote);
+  if (notes.some(r => !r._fromPay || r._labelEdited)) return;
+  const keeper = _rcptLineItems.find(r => !r.isReq);
+  if (force) _rcptLineItems.forEach(r => { delete r._noSchedule; });
+  else if ((_loadRcptEdits(custId, month) || []).some(r => r._noSchedule)) { if (keeper) keeper._noSchedule = true; return; }
+  const insts = payments[payKey(custId, month)]?.installments;
+  if (!(insts?.length >= 2)) { _rcptLineItems = _rcptLineItems.filter(r => !r.isNote); return; }
+  if (_rcptLineItems.some(r => !r.isNote && !r.isReq && /แบ่งชำระ|งวดที่/.test(r.label || ''))) return;
+  _rcptPlaceSchedule(_rcptScheduleRows(insts.map(it => ({ from: it.dateFrom, to: it.dateTo, amount: it.amount })), true, true));
+}
+function _rcptPanelInsts() {
+  return Array.from({ length: _rcptSplitCount }, (_, i) => {
+    const val = f => document.getElementById(`rcpt-si${i + 1}-${f}`)?.value || '';
+    return { from: val('from'), to: val('to'), amount: parseFloat(val('amt')) || 0 };
+  });
+}
+function rcptPutSchedule() {
+  const showAmt = document.getElementById('rcpt-split-show-amt')?.checked;
+  _rcptLineItems.forEach(r => { delete r._noSchedule; });
+  _rcptPlaceSchedule(_rcptScheduleRows(_rcptPanelInsts(), showAmt, false));
   renderRcptEditor();
   reRenderReceipt();
   _saveRcptEdits();
 }
+function _rcptMarkNoSchedule() {
+  const keeper = _rcptLineItems.find(r => !r.isReq);
+  if (keeper) keeper._noSchedule = true;
+}
 function rcptRemoveSchedule() {
   if (!_rcptLineItems.some(r => r.isNote)) return;
   _rcptLineItems = _rcptLineItems.filter(r => !r.isNote);
+  _rcptMarkNoSchedule();
   renderRcptEditor();
   reRenderReceipt();
   _saveRcptEdits();
+}
+// เตือนบนจอ (ไม่พิมพ์) เมื่อยอดรวมทุกงวดไม่เท่ายอดบิล เช่น เพิ่มส่วนลดหลังใส่ตารางงวด
+function _rcptScheduleWarn() {
+  const el = document.getElementById('rcpt-sched-warn');
+  if (!el) return;
+  const rows = _rcptLineItems.filter(r => r.isNote && r.noteChild);
+  const sum = rows.reduce((t, r) => t + (Number(r.schedAmt) || 0), 0);
+  const total = _rcptGetGrandTotal();
+  const show = !_rcptOtherOnly && rows.length > 0 && sum > 0 && Math.abs(sum - total) > 0.01;
+  el.style.display = show ? '' : 'none';
+  if (show) el.textContent = `⚠️ ยอดรวมทุกงวด ฿${fmt(sum)} ไม่ตรงกับยอดบิล ฿${fmt(total)} — กด "แบ่งหลายงวด" เพื่อปรับยอดงวด`;
 }
 function _rcptNoteRowHtml(item) {
   const style = item.noteChild ? 'font-size:12px;color:#444;padding-left:20px;font-weight:400' : 'font-weight:600';
@@ -7773,15 +7819,15 @@ function _rcptSplitCardHtml(n) {
         <div style="background:#fff;border:1.5px solid #b0d8c0;border-radius:8px;padding:12px 14px;margin-bottom:10px">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
             <span style="font-weight:700;font-size:13px;color:#c2588a">งวดที่ ${n}</span>
-            <button onclick="rcptPrintInstBill(${n})" class="btn btn-sm" style="font-size:11px;padding:3px 10px;background:#c2588a;color:#fff;border-color:#c2588a">🖨 พิมพ์ใบเสร็จงวด ${n}</button>
+            <button onclick="rcptPrintInstBill(${n})" class="btn btn-sm" style="font-size:11px;padding:3px 10px">🖨 พิมพ์แยกเฉพาะงวดนี้</button>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
             <div><label style="${lab}">จำนวนเงิน (บาท)</label>
-              <input type="number" id="rcpt-si${n}-amt" min="0" placeholder="8000" style="${inp}" oninput="rcptSplitAutoBalance(${n})"></div>
+              <input type="number" id="rcpt-si${n}-amt" min="0" placeholder="8000" style="${inp}" oninput="rcptSplitAutoBalance(${n})" onchange="rcptPutSchedule()"></div>
             <div><label style="${lab}">ตั้งแต่วันที่</label>
-              <input type="date" id="rcpt-si${n}-from" style="${inp}"></div>
+              <input type="date" id="rcpt-si${n}-from" style="${inp}" onchange="rcptPutSchedule()"></div>
             <div><label style="${lab}">ถึงวันที่</label>
-              <input type="date" id="rcpt-si${n}-to" style="${inp}"></div>
+              <input type="date" id="rcpt-si${n}-to" style="${inp}" onchange="rcptPutSchedule()"></div>
           </div>
         </div>`;
 }
@@ -7817,6 +7863,7 @@ function rcptSetSplitCount(v) {
   _renderRcptSplitCards(n);
   _rcptSplitEvenly();
   rcptSplitValidate();
+  rcptPutSchedule();
 }
 
 function rcptToggleSplitPanel() {
@@ -7837,7 +7884,10 @@ function rcptToggleSplitPanel() {
   // ถ้าเดือนนี้เคยบันทึกแบ่งงวดไว้ ใช้จำนวนงวด/ยอด/ช่วงวันที่เดิม ไม่งั้นเริ่มที่ 2 งวดหารเท่ากัน
   const k = _rcptCtx ? payKey(_rcptCtx.custId, _rcptCtx.targetMonth) : null;
   const p = k ? payments[k] : null;
-  const saved = p?.installments?.length >= 2 ? p.installments : null;
+  // ตารางงวดที่อยู่ในบิลแล้วมาก่อน (แก้ต่อได้) ไม่มีจึงใช้ข้อมูลชำระ
+  const inBill = _rcptLineItems.filter(r => r.isNote && r.noteChild && r.schedAmt !== undefined)
+    .map(r => ({ amount: r.schedAmt, dateFrom: r.schedFrom, dateTo: r.schedTo }));
+  const saved = inBill.length >= 2 ? inBill : (p?.installments?.length >= 2 ? p.installments : null);
   document.getElementById('rcpt-si-cards').innerHTML = '';
   _renderRcptSplitCards(saved ? Math.min(_RCPT_SPLIT_MAX, saved.length) : _rcptSplitCount);
   _rcptSplitEvenly();
@@ -8060,6 +8110,10 @@ function rcptRemoveRow(i) {
   }
 
   _rcptLineItems.splice(i, 1);
+  if (row.isNote) {
+    _rcptLineItems.forEach(r => { if (r.isNote) r._fromPay = false; });
+    if (!_rcptLineItems.some(r => r.isNote)) _rcptMarkNoSchedule();
+  }
   renderRcptEditor();
   reRenderReceipt();
   _saveRcptEdits();
@@ -8128,6 +8182,7 @@ function renderReceiptContent() {
     };
   });
   _rcptLineItems = _rcptMergeReqRows(_rcptLineItems, newSubItems);
+  _rcptScheduleWarn();
 
   // Only re-render editor if not triggered by user typing in editor
   if (!window._rcptEditorTyping) renderRcptEditor();
@@ -9373,14 +9428,36 @@ function openInstPrintMenu(custId, month) {
           <input type="date" id="inst-print-issue" value="${new Date().toISOString().split('T')[0]}" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px">
           <span style="color:var(--text3)">แก้ได้ — ใช้กับทุกใบที่พิมพ์จากเมนูนี้</span>
         </div>
+        <button onclick="printSingleSplitReceipt('${custId}','${month}')"
+          style="${rowStyle};border:2px solid var(--accent);background:var(--accent);color:#fff;margin-bottom:12px">
+          <span style="font-size:22px">🧾</span>
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:700;font-size:14px">บิลใบเดียว (รวมทุกงวด)</div>
+            <div style="font-size:11px;opacity:.9">มีรายละเอียดและยอดของทั้ง ${total} งวดในใบเดียว</div>
+          </div>
+          <span style="font-size:11px;font-weight:700">เปิด →</span>
+        </button>
+        <details>
+        <summary style="cursor:pointer;font-size:12px;color:var(--text3);padding:4px 0 10px">พิมพ์แยกทีละงวด (ถ้าต้องการ)</summary>
         <div style="font-size:11px;font-weight:700;color:#c2588a;text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">📄 ใบวางบิล — ออกให้ลูกค้าก่อนชำระ</div>
         ${billBtns}
         <div style="border-top:1px solid var(--border);margin:6px 0 10px"></div>
         <div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">🖨 ใบเสร็จรับเงิน — หลังรับชำระแล้ว</div>
         ${rcptBtns}
+        </details>
       </div>
     </div>`;
   document.body.appendChild(menu);
+}
+
+function printSingleSplitReceipt(custId, month) {
+  const issue = document.getElementById('inst-print-issue')?.value;
+  document.getElementById('inst-print-menu')?.remove();
+  printReceipt(custId, month);
+  if (!_rcptLineItems.some(r => r.isNote)) _rcptSyncPaySchedule(custId, month, true);
+  if (issue) document.getElementById('rcpt-issue-date').value = issue;
+  renderRcptEditor();
+  reRenderReceipt();
 }
 
 // Print installment BILL (invoice) from saved payment record — re-print anytime
